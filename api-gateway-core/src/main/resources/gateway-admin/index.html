@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API Gateway Monitor</title>
+<style>
+  :root { --bg:#0f172a; --panel:#1e293b; --line:#334155; --text:#e2e8f0; --muted:#94a3b8; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; --accent:#38bdf8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; padding:16px 24px; border-bottom:1px solid var(--line); background:#111827; }
+  h1 { font-size:18px; margin:0; letter-spacing:.5px; }
+  .controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  input, button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:7px 10px; font-size:13px; }
+  button { cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  main { padding:20px 24px 40px; max-width:1400px; margin:0 auto; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin-bottom:18px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card .label { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.6px; }
+  .card .value { font-size:25px; font-weight:600; margin-top:6px; }
+  .card .value.ok { color:var(--ok); } .card .value.bad { color:var(--bad); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:16px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:16px; }
+  .panel h2 { font-size:14px; margin:0 0 10px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.6px; }
+  canvas { width:100%; height:190px; display:block; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; }
+  .table-wrap { overflow-x:auto; max-height:320px; overflow-y:auto; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; background:#334155; }
+  .pill.ok { background:rgba(34,197,94,.18); color:#86efac; }
+  .pill.bad { background:rgba(239,68,68,.18); color:#fca5a5; }
+  .muted { color:var(--muted); font-size:12px; }
+  #status { color:var(--muted); font-size:12px; }
+  .outcomes { display:flex; flex-wrap:wrap; gap:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>API Gateway Monitor</h1>
+  <div class="controls">
+    <input id="token" type="password" placeholder="Admin token" size="22" autocomplete="off">
+    <button id="connect">Connect</button>
+    <button id="reload">Reload config</button>
+    <span id="status">not connected</span>
+  </div>
+</header>
+<main>
+  <div class="cards">
+    <div class="card"><div class="label">Requests (window)</div><div class="value" id="c-total">-</div></div>
+    <div class="card"><div class="label">QPS</div><div class="value" id="c-qps">-</div></div>
+    <div class="card"><div class="label">Success rate</div><div class="value ok" id="c-success">-</div></div>
+    <div class="card"><div class="label">P50 latency</div><div class="value" id="c-p50">-</div></div>
+    <div class="card"><div class="label">P95 latency</div><div class="value" id="c-p95">-</div></div>
+    <div class="card"><div class="label">P99 latency</div><div class="value" id="c-p99">-</div></div>
+    <div class="card"><div class="label">In-flight</div><div class="value" id="c-inflight">-</div></div>
+    <div class="card"><div class="label">Dropped samples</div><div class="value" id="c-dropped">-</div></div>
+  </div>
+  <div class="grid">
+    <div class="panel"><h2>Requests / second</h2><canvas id="chart-qps"></canvas></div>
+    <div class="panel"><h2>Latency p95 (ms)</h2><canvas id="chart-latency"></canvas></div>
+  </div>
+  <div class="panel"><h2>Outcome categories</h2><div class="outcomes" id="outcomes">-</div></div>
+  <div class="grid">
+    <div class="panel"><h2>APIs</h2><div class="table-wrap"><table id="api-table"><thead><tr><th>API</th><th>Calls</th><th>Errors</th><th>Success</th><th>p95 (ms)</th></tr></thead><tbody></tbody></table></div></div>
+    <div class="panel"><h2>Recent access logs</h2><div class="table-wrap"><table id="log-table"><thead><tr><th>Time</th><th>API</th><th>App</th><th>Outcome</th><th>HTTP</th><th>Elapsed</th><th>Request ID</th></tr></thead><tbody></tbody></table></div></div>
+  </div>
+</main>
+<script>
+(function () {
+  var tokenInput = document.getElementById('token');
+  var statusEl = document.getElementById('status');
+  var base = window.location.pathname.replace(/\/index\.html$/, '').replace(/\/$/, '');
+  var timer = null;
+  var saved = null;
+  try { saved = window.sessionStorage.getItem('gatewayAdminToken'); } catch (e) {}
+  if (saved) { tokenInput.value = saved; }
+
+  function token() { return tokenInput.value.trim(); }
+
+  function api(path, method) {
+    return fetch(base + path, {
+      method: method || 'GET',
+      headers: { 'X-Admin-Token': token() },
+      cache: 'no-store'
+    }).then(function (res) {
+      return res.json().then(function (body) {
+        if (!res.ok) { throw new Error(body.message || ('HTTP ' + res.status)); }
+        return body.data;
+      });
+    });
+  }
+
+  function fmtNum(v) { return (v === null || v === undefined) ? '-' : (typeof v === 'number' ? (Math.round(v * 100) / 100) : v); }
+
+  function drawChart(canvas, points, valueFn, color, label) {
+    var ctx = canvas.getContext('2d');
+    var dpr = window.devicePixelRatio || 1;
+    var w = canvas.clientWidth || 400, h = canvas.clientHeight || 190;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    var padL = 36, padR = 10, padT = 12, padB = 22;
+    var values = points.map(valueFn);
+    var max = 1;
+    values.forEach(function (v) { if (v > max) { max = v; } });
+    max = max * 1.15;
+    ctx.strokeStyle = '#334155'; ctx.fillStyle = '#94a3b8'; ctx.font = '10px sans-serif'; ctx.lineWidth = 1;
+    for (var i = 0; i <= 4; i++) {
+      var y = padT + (h - padT - padB) * i / 4;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+      ctx.fillText(String(Math.round(max * (4 - i) / 4)), 2, y + 3);
+    }
+    if (!points.length) { ctx.fillText('No data', padL + 8, padT + 18); return; }
+    var stepX = (w - padL - padR) / Math.max(1, points.length - 1);
+    ctx.beginPath();
+    values.forEach(function (v, idx) {
+      var x = padL + idx * stepX;
+      var y = padT + (h - padT - padB) * (1 - (v / max));
+      if (idx === 0) { ctx.moveTo(x, y); } else { ctx.lineTo(x, y); }
+    });
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
+    ctx.lineTo(padL + (values.length - 1) * stepX, h - padB);
+    ctx.lineTo(padL, h - padB);
+    ctx.closePath();
+    ctx.fillStyle = color.replace('rgb', 'rgba').replace(')', ',0.12)');
+    if (ctx.fillStyle === color) { ctx.fillStyle = 'rgba(56,189,248,0.12)'; }
+    ctx.fill();
+    ctx.fillStyle = '#94a3b8'; ctx.font = '11px sans-serif';
+    ctx.fillText(label, padL, h - 5);
+    if (points.length > 1) {
+      var start = new Date(points[0].timestamp).toLocaleTimeString();
+      var end = new Date(points[points.length - 1].timestamp).toLocaleTimeString();
+      ctx.fillText(start, padL, h - 5);
+      var tw = ctx.measureText(end).width;
+      ctx.fillText(end, w - padR - tw, h - 5);
+    }
+  }
+
+  function setText(id, value) { document.getElementById(id).textContent = value; }
+
+  function render(data) {
+    setText('c-total', String(data.totalRequests));
+    setText('c-qps', fmtNum(data.qps));
+    setText('c-success', (Math.round((data.successRate || 0) * 10000) / 100) + '%');
+    document.getElementById('c-success').className = 'value ' + ((data.successRate || 0) >= 0.99 ? 'ok' : (data.successRate > 0 ? 'bad' : ''));
+    setText('c-p50', data.p50Ms + ' ms');
+    setText('c-p95', data.p95Ms + ' ms');
+    setText('c-p99', data.p99Ms + ' ms');
+    setText('c-inflight', String(data.inFlight));
+    setText('c-dropped', String(data.droppedRecords));
+    var series = data.series || [];
+    drawChart(document.getElementById('chart-qps'), series, function (p) { return p.count; }, 'rgb(56,189,248)', 'req/s');
+    drawChart(document.getElementById('chart-latency'), series, function (p) { return p.p95Ms || 0; }, 'rgb(245,158,11)', 'p95 ms');
+    var outcomesEl = document.getElementById('outcomes');
+    var outcomes = data.outcomeCounts || {};
+    outcomesEl.innerHTML = '';
+    var keys = Object.keys(outcomes);
+    if (!keys.length) { outcomesEl.textContent = '-'; }
+    keys.forEach(function (k) {
+      var span = document.createElement('span');
+      span.className = 'pill ' + (k === 'SUCCESS' ? 'ok' : 'bad');
+      span.textContent = k + ': ' + outcomes[k];
+      outcomesEl.appendChild(span);
+    });
+    var apiBody = document.querySelector('#api-table tbody');
+    apiBody.innerHTML = '';
+    (data.apis || []).forEach(function (a) {
+      var tr = document.createElement('tr');
+      [a.apiName, a.count, a.errorCount, (Math.round((a.successRate || 0) * 1000) / 10) + '%', a.p95Ms].forEach(function (v) {
+        var td = document.createElement('td'); td.textContent = String(v); tr.appendChild(td);
+      });
+      apiBody.appendChild(tr);
+    });
+  }
+
+  function renderLogs(logs) {
+    var body = document.querySelector('#log-table tbody');
+    body.innerHTML = '';
+    (logs || []).forEach(function (l) {
+      var tr = document.createElement('tr');
+      var time = new Date(l.timestamp).toLocaleTimeString();
+      var outcome = l.outcome || '-';
+      [time, l.apiName || '-', l.appId || '-', outcome, l.statusCode, l.elapsedMs + ' ms', l.requestId || '-'].forEach(function (v, idx) {
+        var td = document.createElement('td');
+        if (idx === 3) {
+          var span = document.createElement('span');
+          span.className = 'pill ' + (outcome === 'SUCCESS' ? 'ok' : 'bad');
+          span.textContent = outcome; td.appendChild(span);
+        } else { td.textContent = String(v); }
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+  }
+
+  function poll() {
+    if (!token()) { setText('status', 'enter admin token'); return; }
+    Promise.all([api('/api/metrics?window=60'), api('/api/logs?limit=100')]).then(function (results) {
+      render(results[0]);
+      renderLogs(results[1]);
+      setText('status', 'updated ' + new Date().toLocaleTimeString());
+    }).catch(function (e) {
+      setText('status', 'error: ' + e.message);
+    });
+  }
+
+  function connect() {
+    try { window.sessionStorage.setItem('gatewayAdminToken', token()); } catch (e) {}
+    if (timer) { clearInterval(timer); }
+    poll();
+    timer = setInterval(poll, 5000);
+  }
+
+  document.getElementById('connect').addEventListener('click', connect);
+  document.getElementById('reload').addEventListener('click', function () {
+    if (!token()) { setText('status', 'enter admin token'); return; }
+    api('/api/reload', 'POST').then(function () { setText('status', 'config reloaded'); poll(); })
+      .catch(function (e) { setText('status', 'reload failed: ' + e.message); });
+  });
+  tokenInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { connect(); } });
+  if (saved) { connect(); }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,2 @@
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+org.hrf.gateway.core.autoconfigure.GatewayAutoConfiguration

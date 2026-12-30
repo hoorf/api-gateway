@@ -1,4 +1,8 @@
 package org.hrf;
 
-public interface ParameterCheck {
+/**
+ * Parameter validation contract. Implementations validate required fields,
+ * types and lightweight schema rules configured for an API.
+ */
+public interface ParameterCheck extends BeforeHandler {
 }

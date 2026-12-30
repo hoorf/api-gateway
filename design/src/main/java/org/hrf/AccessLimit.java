@@ -1,4 +1,7 @@
 package org.hrf;
 
-public interface AccessLimit {
+/**
+ * Access limit contract covering QPS (token bucket) and periodic quota rules.
+ */
+public interface AccessLimit extends BeforeHandler {
 }
