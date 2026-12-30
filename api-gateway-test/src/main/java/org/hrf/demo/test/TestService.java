@@ -11,4 +11,8 @@ public class TestService {
         return "id:" + id;
     }
 
+    @MappingApi("org.hrf.add")
+    public Integer add(Integer a, Integer b) {
+        return (a == null ? 0 : a) + (b == null ? 0 : b);
+    }
 }

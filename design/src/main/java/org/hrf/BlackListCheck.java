@@ -1,4 +1,8 @@
 package org.hrf;
 
-public interface BlackListCheck {
+/**
+ * Blacklist check contract. Implementations reject blacklisted client IPs or
+ * application ids.
+ */
+public interface BlackListCheck extends BeforeHandler {
 }

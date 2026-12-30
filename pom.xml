@@ -7,8 +7,14 @@
     <description>a simple api gateway implement</description>
     <packaging>pom</packaging>
     <modules>
+        <module>design</module>
         <module>api-gateway-core</module>
         <module>api-gateway-test</module>
-        <module>design</module>
     </modules>
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+        <maven.compiler.source>1.8</maven.compiler.source>
+        <maven.compiler.target>1.8</maven.compiler.target>
+    </properties>
 </project>
