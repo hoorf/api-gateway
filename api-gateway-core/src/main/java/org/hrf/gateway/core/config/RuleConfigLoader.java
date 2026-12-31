@@ -62,6 +62,15 @@ public class RuleConfigLoader {
         settings.setClockSkewSeconds(parseDurationMs(auth.getClockSkew(), 1000L, "gateway.auth.clock-skew") / 1000L);
         settings.setNonceTtlSeconds(parseDurationMs(auth.getNonceTtl(), 1000L, "gateway.auth.nonce-ttl") / 1000L);
         settings.setEncryptionKey(auth.getEncryptionKey() == null ? "" : auth.getEncryptionKey());
+        settings.setStateFile(auth.getStateFile() == null ? "" : auth.getStateFile());
+        if (auth.getCredentialCacheSeconds() < 0L) {
+            throw new IllegalArgumentException("gateway.auth.credential-cache-seconds must not be negative");
+        }
+        settings.setCredentialCacheSeconds(auth.getCredentialCacheSeconds());
+        if (auth.getSecretMinLength() < 8 || auth.getSecretMinLength() > 256) {
+            throw new IllegalArgumentException("gateway.auth.secret-min-length must be between 8 and 256");
+        }
+        settings.setSecretMinLength(auth.getSecretMinLength());
 
         GatewaySettings resolvedDefaults = new GatewaySettings();
         resolvedDefaults.setDefaults(toLimitConfig(properties.getDefaults()));
@@ -93,6 +102,11 @@ public class RuleConfigLoader {
         settings.setConfigRefreshIntervalMs(parseDurationMs(properties.getConfig().getRefreshInterval(), 1L,
                 "gateway.config.refresh-interval"));
         settings.setConfigVersion(properties.getConfig().getVersion() == null ? "" : properties.getConfig().getVersion());
+        long maxBodyBytes = properties.getHttp() == null ? 1048576L : properties.getHttp().getMaxBodyBytes();
+        if (maxBodyBytes <= 0L) {
+            throw new IllegalArgumentException("gateway.http.max-body-bytes must be positive");
+        }
+        settings.setMaxBodyBytes(maxBodyBytes);
 
         Set<String> apiNames = new LinkedHashSet<String>();
         if (knownApiNames != null) {

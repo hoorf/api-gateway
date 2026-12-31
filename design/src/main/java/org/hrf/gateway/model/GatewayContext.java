@@ -21,6 +21,8 @@ public class GatewayContext {
     private ApiDefinition apiDefinition;
     private String apiName;
     private String rawParams;
+    private String rawBody;
+    private boolean jsonBody;
     private Map<String, Object> params = new LinkedHashMap<String, Object>();
     private boolean paramsParsed;
     private String paramsParseError;
@@ -64,6 +66,8 @@ public class GatewayContext {
             case API_NOT_FOUND:
                 return RequestOutcome.API_NOT_FOUND;
             case PARAM_ERROR:
+            case PAYLOAD_TOO_LARGE:
+            case UNSUPPORTED_MEDIA_TYPE:
                 return RequestOutcome.PARAM_ERROR;
             case RATE_LIMITED:
                 return RequestOutcome.RATE_LIMITED;
@@ -122,6 +126,22 @@ public class GatewayContext {
 
     public void setRawParams(String rawParams) {
         this.rawParams = rawParams;
+    }
+
+    public String getRawBody() {
+        return rawBody;
+    }
+
+    public void setRawBody(String rawBody) {
+        this.rawBody = rawBody;
+    }
+
+    public boolean isJsonBody() {
+        return jsonBody;
+    }
+
+    public void setJsonBody(boolean jsonBody) {
+        this.jsonBody = jsonBody;
     }
 
     public Map<String, Object> getParams() {

@@ -1,11 +1,11 @@
 package org.hrf.gateway.core.handler;
 
 import com.google.gson.Gson;
-import com.google.gson.JsonParser;
 import org.hrf.AfterHandler;
 import org.hrf.BeforeHandler;
 import org.hrf.MainHandler;
 import org.hrf.Router;
+import org.hrf.gateway.core.http.RequestBodyParser;
 import org.hrf.gateway.model.ApiDefinition;
 import org.hrf.gateway.model.ErrorCode;
 import org.hrf.gateway.model.GatewayContext;
@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -48,10 +47,18 @@ public class DefaultMainHandler implements MainHandler {
     private final MetricsCollector metricsCollector;
     private final Gson gson;
     private final ExecutorService timeoutExecutor;
+    private final RequestBodyParser requestBodyParser;
 
     public DefaultMainHandler(Router router, List<BeforeHandler> beforeHandlers, List<AfterHandler> afterHandlers,
                               Invoker invoker, MetricsCollector metricsCollector, Gson gson,
                               ExecutorService timeoutExecutor) {
+        this(router, beforeHandlers, afterHandlers, invoker, metricsCollector, gson, timeoutExecutor,
+                new RequestBodyParser(1048576L, gson));
+    }
+
+    public DefaultMainHandler(Router router, List<BeforeHandler> beforeHandlers, List<AfterHandler> afterHandlers,
+                              Invoker invoker, MetricsCollector metricsCollector, Gson gson,
+                              ExecutorService timeoutExecutor, RequestBodyParser requestBodyParser) {
         this.router = router;
         this.beforeHandlers = sortedBefore(beforeHandlers);
         this.afterHandlers = sortedAfter(afterHandlers);
@@ -59,6 +66,8 @@ public class DefaultMainHandler implements MainHandler {
         this.metricsCollector = metricsCollector;
         this.gson = gson == null ? new Gson() : gson;
         this.timeoutExecutor = timeoutExecutor;
+        this.requestBodyParser = requestBodyParser == null
+                ? new RequestBodyParser(1048576L, this.gson) : requestBodyParser;
     }
 
     private static List<BeforeHandler> sortedBefore(List<BeforeHandler> handlers) {
@@ -155,27 +164,7 @@ public class DefaultMainHandler implements MainHandler {
     }
 
     private void prepareContext(GatewayContext ctx) {
-        String apiName = ctx.getRequest().getParameter("method");
-        ctx.setApiName(apiName);
-        String rawParams = ctx.getRequest().getParameter("params");
-        ctx.setRawParams(rawParams);
-        if (rawParams == null || rawParams.trim().isEmpty()) {
-            ctx.getParams().clear();
-            ctx.setParamsParsed(true);
-            return;
-        }
-        try {
-            com.google.gson.JsonElement element = new JsonParser().parse(rawParams);
-            if (element == null || !element.isJsonObject()) {
-                ctx.setParamsParseError("params must be a JSON object");
-                return;
-            }
-            Map<String, Object> parsed = gson.fromJson(element, Map.class);
-            ctx.setParams(parsed);
-            ctx.setParamsParsed(true);
-        } catch (Exception e) {
-            ctx.setParamsParseError(e.getMessage() == null ? "malformed JSON" : e.getMessage());
-        }
+        requestBodyParser.prepare(ctx);
     }
 
     private Object invokeWithTimeout(ApiDefinition definition, GatewayContext ctx) throws Exception {

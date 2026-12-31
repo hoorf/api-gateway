@@ -3,6 +3,8 @@ package org.hrf.gateway.core.auth;
 import org.hrf.gateway.spi.AppCredential;
 import org.hrf.gateway.spi.CredentialStore;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -27,10 +29,21 @@ public class LocalCredentialStore implements CredentialStore {
         return appId == null ? null : credentials.get(appId);
     }
 
+    @Override
     public void put(AppCredential credential) {
         if (credential != null && credential.getAppId() != null) {
             credentials.put(credential.getAppId(), credential);
         }
+    }
+
+    @Override
+    public boolean isWritable() {
+        return true;
+    }
+
+    @Override
+    public List<AppCredential> list() {
+        return new ArrayList<AppCredential>(credentials.values());
     }
 
     public void replaceAll(Map<String, AppCredential> next) {

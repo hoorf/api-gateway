@@ -72,8 +72,11 @@ public class SignatureAuthentication implements org.hrf.Authentication {
             return AuthResult.failure(ErrorCode.UNAUTHORIZED, "invalid app credential");
         }
 
+        String signingPayload = ctx.isJsonBody()
+                ? (ctx.getRawBody() == null ? "" : ctx.getRawBody())
+                : (ctx.getRawParams() == null ? "" : ctx.getRawParams());
         String expected = HmacSignatureUtil.sign(credential.getSecret(), appId, timestamp.trim(), nonce,
-                ctx.getApiName() == null ? "" : ctx.getApiName(), ctx.getRawParams() == null ? "" : ctx.getRawParams());
+                ctx.getApiName() == null ? "" : ctx.getApiName(), signingPayload);
         if (!HmacSignatureUtil.constantTimeEquals(expected, signature)) {
             return AuthResult.failure(ErrorCode.UNAUTHORIZED, "invalid signature");
         }

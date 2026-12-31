@@ -5,6 +5,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import org.hrf.gateway.spi.AppCredential;
 import org.hrf.gateway.spi.CredentialStore;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -18,11 +19,18 @@ public class CachingCredentialStore implements CredentialStore {
     private final Cache<String, Optional<AppCredential>> cache;
 
     public CachingCredentialStore(CredentialStore delegate, long cacheSeconds) {
+        if (delegate == null) {
+            throw new IllegalArgumentException("delegate must not be null");
+        }
         this.delegate = delegate;
         this.cache = Caffeine.newBuilder()
                 .maximumSize(10_000)
                 .expireAfterWrite(Math.max(1L, cacheSeconds), TimeUnit.SECONDS)
                 .build();
+    }
+
+    public CredentialStore getDelegate() {
+        return delegate;
     }
 
     @Override
@@ -47,14 +55,32 @@ public class CachingCredentialStore implements CredentialStore {
         }
     }
 
+    @Override
     public void put(AppCredential credential) {
         if (credential == null || credential.getAppId() == null) {
             return;
         }
-        if (delegate instanceof LocalCredentialStore) {
-            ((LocalCredentialStore) delegate).put(credential);
+        if (!delegate.isWritable()) {
+            throw new UnsupportedOperationException("credential store is read-only");
         }
+        delegate.put(credential);
         cache.put(credential.getAppId(), Optional.of(credential));
+    }
+
+    @Override
+    public List<AppCredential> list() {
+        return delegate.list();
+    }
+
+    @Override
+    public boolean isWritable() {
+        return delegate.isWritable();
+    }
+
+    public void invalidate(String appId) {
+        if (appId != null) {
+            cache.invalidate(appId);
+        }
     }
 
     public void invalidateAll() {
