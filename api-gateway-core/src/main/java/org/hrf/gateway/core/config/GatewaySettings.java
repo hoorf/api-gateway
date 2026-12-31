@@ -23,6 +23,9 @@ public class GatewaySettings {
     private long clockSkewSeconds = 300L;
     private long nonceTtlSeconds = 600L;
     private String encryptionKey = "";
+    private String stateFile = "";
+    private long credentialCacheSeconds = 60L;
+    private int secretMinLength = 16;
     private LimitConfig defaults = new LimitConfig();
     private AdminSettings admin = new AdminSettings();
     private RedisSettings redis = new RedisSettings();
@@ -32,6 +35,7 @@ public class GatewaySettings {
     private Set<String> whitelistApps = Collections.emptySet();
     private long configRefreshIntervalMs;
     private String configVersion = "";
+    private long maxBodyBytes = 1048576L;
     private Map<String, ApiRuleConfig> apiRules = new LinkedHashMap<String, ApiRuleConfig>();
     private Map<String, LimitConfig> appRules = new LinkedHashMap<String, LimitConfig>();
     private Map<String, Map<String, LimitConfig>> appApiRules = new LinkedHashMap<String, Map<String, LimitConfig>>();
@@ -150,6 +154,38 @@ public class GatewaySettings {
         this.encryptionKey = encryptionKey;
     }
 
+    public String getStateFile() {
+        return stateFile;
+    }
+
+    public void setStateFile(String stateFile) {
+        this.stateFile = stateFile == null ? "" : stateFile;
+    }
+
+    public String getCredentialStateFile() {
+        return stateFile;
+    }
+
+    public void setCredentialStateFile(String stateFile) {
+        setStateFile(stateFile);
+    }
+
+    public long getCredentialCacheSeconds() {
+        return credentialCacheSeconds;
+    }
+
+    public void setCredentialCacheSeconds(long credentialCacheSeconds) {
+        this.credentialCacheSeconds = credentialCacheSeconds;
+    }
+
+    public int getSecretMinLength() {
+        return secretMinLength;
+    }
+
+    public void setSecretMinLength(int secretMinLength) {
+        this.secretMinLength = secretMinLength;
+    }
+
     public LimitConfig getDefaults() {
         return defaults;
     }
@@ -224,6 +260,14 @@ public class GatewaySettings {
 
     public void setConfigVersion(String configVersion) {
         this.configVersion = configVersion == null ? "" : configVersion;
+    }
+
+    public long getMaxBodyBytes() {
+        return maxBodyBytes;
+    }
+
+    public void setMaxBodyBytes(long maxBodyBytes) {
+        this.maxBodyBytes = maxBodyBytes;
     }
 
     public Map<String, ApiRuleConfig> getApiRules() {

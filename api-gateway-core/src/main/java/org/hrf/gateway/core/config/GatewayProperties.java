@@ -25,6 +25,7 @@ public class GatewayProperties {
     private Blacklist blacklist = new Blacklist();
     private Whitelist whitelist = new Whitelist();
     private Config config = new Config();
+    private Http http = new Http();
 
     public boolean isEnabled() {
         return enabled;
@@ -114,11 +115,22 @@ public class GatewayProperties {
         this.config = config;
     }
 
+    public Http getHttp() {
+        return http;
+    }
+
+    public void setHttp(Http http) {
+        this.http = http;
+    }
+
     public static class Auth {
         private boolean enabled = false;
         private String clockSkew = "300s";
         private String nonceTtl = "600s";
         private String encryptionKey = "";
+        private String stateFile = "";
+        private long credentialCacheSeconds = 60L;
+        private int secretMinLength = 16;
 
         public boolean isEnabled() {
             return enabled;
@@ -150,6 +162,30 @@ public class GatewayProperties {
 
         public void setEncryptionKey(String encryptionKey) {
             this.encryptionKey = encryptionKey;
+        }
+
+        public String getStateFile() {
+            return stateFile;
+        }
+
+        public void setStateFile(String stateFile) {
+            this.stateFile = stateFile;
+        }
+
+        public long getCredentialCacheSeconds() {
+            return credentialCacheSeconds;
+        }
+
+        public void setCredentialCacheSeconds(long credentialCacheSeconds) {
+            this.credentialCacheSeconds = credentialCacheSeconds;
+        }
+
+        public int getSecretMinLength() {
+            return secretMinLength;
+        }
+
+        public void setSecretMinLength(int secretMinLength) {
+            this.secretMinLength = secretMinLength;
         }
     }
 
@@ -402,6 +438,18 @@ public class GatewayProperties {
 
         public void setVersion(String version) {
             this.version = version;
+        }
+    }
+
+    public static class Http {
+        private long maxBodyBytes = 1048576L;
+
+        public long getMaxBodyBytes() {
+            return maxBodyBytes;
+        }
+
+        public void setMaxBodyBytes(long maxBodyBytes) {
+            this.maxBodyBytes = maxBodyBytes;
         }
     }
 }

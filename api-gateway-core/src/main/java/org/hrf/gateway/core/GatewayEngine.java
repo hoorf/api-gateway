@@ -3,9 +3,15 @@ package org.hrf.gateway.core;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import org.hrf.AfterHandler;
+import org.hrf.Authentication;
 import org.hrf.BeforeHandler;
 import org.hrf.Router;
-import org.hrf.gateway.core.auth.LocalCredentialStore;
+import org.hrf.gateway.core.admin.CredentialAdminService;
+import org.hrf.gateway.core.admin.JulAdminAuditSink;
+import org.hrf.gateway.core.auth.CachingCredentialStore;
+import org.hrf.gateway.core.auth.DynamicCredentialStore;
+import org.hrf.gateway.core.auth.DynamicRecord;
+import org.hrf.gateway.core.auth.FileCredentialStateStore;
 import org.hrf.gateway.core.auth.LocalNonceStore;
 import org.hrf.gateway.core.auth.RedisNonceStore;
 import org.hrf.gateway.core.auth.SignatureAuthentication;
@@ -32,11 +38,14 @@ import org.hrf.gateway.core.limit.RedisQuotaCounter;
 import org.hrf.gateway.core.limit.RedisRateLimiter;
 import org.hrf.gateway.core.metrics.InMemoryMetricsCollector;
 import org.hrf.gateway.core.redis.RedisClient;
+import org.hrf.gateway.core.http.RequestBodyParser;
 import org.hrf.gateway.core.registry.SpringApiScanner;
 import org.hrf.gateway.model.ApiDefinition;
 import org.hrf.gateway.model.GatewayContext;
 import org.hrf.gateway.registry.ApiRegistry;
 import org.hrf.gateway.spi.ConcurrencyLimiter;
+import org.hrf.gateway.spi.CredentialStore;
+import org.hrf.gateway.spi.Invoker;
 import org.hrf.gateway.spi.MetricsCollector;
 import org.hrf.gateway.spi.NonceStore;
 import org.hrf.gateway.spi.QuotaCounter;
@@ -59,6 +68,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -77,11 +87,18 @@ public class GatewayEngine implements SmartInitializingSingleton {
     private final Router router = new Router(registry);
     private final SpringApiScanner scanner;
     private final RuleConfigLoader ruleConfigLoader;
-    private final LocalCredentialStore credentialStore;
-    private final InMemoryMetricsCollector metricsCollector;
+    private final CredentialStore credentialStore;
+    private final DynamicCredentialStore dynamicCredentialStore;
+    private final CachingCredentialStore credentialCache;
+    private final CredentialAdminService credentialAdminService;
+    private final MetricsCollector metricsCollector;
+    private final boolean ownsMetricsCollector;
     private final ExecutorService timeoutExecutor;
     private final RedisClient redisClient;
     private final RedisConcurrencyLimiter redisConcurrencyLimiter;
+    private final ConcurrencyLimiter concurrencyLimiter;
+    private final Gson gson;
+    private final AtomicBoolean closed = new AtomicBoolean(false);
     private final List<BeforeHandler> beforeHandlers = new ArrayList<BeforeHandler>();
     private final List<AfterHandler> afterHandlers = new ArrayList<AfterHandler>();
     private final Object initLock = new Object();
@@ -94,37 +111,113 @@ public class GatewayEngine implements SmartInitializingSingleton {
     private long scheduledRefreshMs = -1L;
 
     private GatewayEngine(ApplicationContext applicationContext, Environment environment,
-                          GatewayProperties properties, GatewaySettings initial, boolean distributed) {
+                          GatewayProperties properties, GatewaySettings initial, GatewayComponents components) {
+        GatewayComponents resolved = components == null ? GatewayComponents.empty() : components;
         this.environment = environment;
         this.properties = properties;
+        this.gson = new GsonBuilder().serializeNulls().create();
         this.ruleConfigLoader = new RuleConfigLoader(environment, properties);
         this.scanner = new SpringApiScanner(applicationContext);
         this.settingsHolder = new SettingsHolder(initial);
-        this.credentialStore = new LocalCredentialStore(initial.getCredentials());
-        this.metricsCollector = new InMemoryMetricsCollector();
         this.timeoutExecutor = Executors.newFixedThreadPool(Math.max(4, Runtime.getRuntime().availableProcessors() * 2),
                 daemonFactory("gateway-invoke"));
 
-        if (distributed) {
-            this.redisClient = new RedisClient(initial.getRedis());
-            boolean failOpen = initial.getRedis().isFailOpen();
-            NonceStore nonceStore = new RedisNonceStore(redisClient, failOpen);
-            RateLimiter rateLimiter = new RedisRateLimiter(redisClient, failOpen);
-            QuotaCounter quotaCounter = new RedisQuotaCounter(redisClient, failOpen);
-            this.redisConcurrencyLimiter = new RedisConcurrencyLimiter(redisClient, initial.getRedis());
-            buildPipeline(nonceStore, rateLimiter, quotaCounter, redisConcurrencyLimiter);
+        // Ownership: components supplied through GatewayComponents belong to
+        // the caller and are never overwritten, closed or stopped here.
+        CredentialStore customCredentialStore = resolved.getCredentialStore();
+        if (customCredentialStore != null) {
+            // Injected stores are used directly; the engine never reads or
+            // writes gateway.auth.state-file and does not wrap them in a cache.
+            this.dynamicCredentialStore = null;
+            this.credentialCache = null;
+            this.credentialStore = customCredentialStore;
         } else {
-            this.redisClient = null;
-            this.redisConcurrencyLimiter = null;
-            buildPipeline(new LocalNonceStore(), new LocalRateLimiter(), new LocalQuotaCounter(),
-                    new LocalConcurrencyLimiter());
+            String stateFile = initial.getStateFile();
+            DynamicCredentialStore dynamic;
+            if (stateFile != null && !stateFile.trim().isEmpty()) {
+                String encryptionKey = initial.getEncryptionKey();
+                if (encryptionKey == null || encryptionKey.trim().isEmpty()) {
+                    throw new IllegalStateException(
+                            "gateway.auth.encryption-key is required when gateway.auth.state-file is configured");
+                }
+                FileCredentialStateStore stateStore = new FileCredentialStateStore(stateFile.trim(), encryptionKey);
+                Map<String, DynamicRecord> initialRecords = stateStore.load();
+                dynamic = new DynamicCredentialStore(initial.getCredentials(), initialRecords, stateStore);
+            } else {
+                LOG.warning("gateway.auth.state-file is empty; runtime credential changes will be lost on restart");
+                dynamic = new DynamicCredentialStore(initial.getCredentials());
+            }
+            this.dynamicCredentialStore = dynamic;
+            if (initial.getCredentialCacheSeconds() > 0L) {
+                this.credentialCache = new CachingCredentialStore(dynamic, initial.getCredentialCacheSeconds());
+                this.credentialStore = this.credentialCache;
+            } else {
+                this.credentialCache = null;
+                this.credentialStore = dynamic;
+            }
         }
+        CredentialStore credentialAdminSource = customCredentialStore != null
+                ? customCredentialStore : this.dynamicCredentialStore;
+        this.credentialAdminService = new CredentialAdminService(credentialAdminSource,
+                this.credentialCache, new JulAdminAuditSink(), initial.getSecretMinLength());
+
+        if (resolved.getMetricsCollector() != null) {
+            this.metricsCollector = resolved.getMetricsCollector();
+            this.ownsMetricsCollector = false;
+        } else {
+            this.metricsCollector = new InMemoryMetricsCollector();
+            this.ownsMetricsCollector = true;
+        }
+
+        boolean distributed = initial.isDistributed();
+        boolean needRedis = distributed
+                && (resolved.getNonceStore() == null
+                || resolved.getRateLimiter() == null
+                || resolved.getQuotaCounter() == null
+                || resolved.getConcurrencyLimiter() == null
+                || initial.getConfigRefreshIntervalMs() > 0L);
+        this.redisClient = needRedis ? new RedisClient(initial.getRedis()) : null;
+        boolean failOpen = initial.getRedis().isFailOpen();
+
+        NonceStore nonceStore = resolved.getNonceStore();
+        if (nonceStore == null) {
+            nonceStore = distributed ? new RedisNonceStore(redisClient, failOpen) : new LocalNonceStore();
+        }
+        RateLimiter rateLimiter = resolved.getRateLimiter();
+        if (rateLimiter == null) {
+            rateLimiter = distributed ? new RedisRateLimiter(redisClient, failOpen) : new LocalRateLimiter();
+        }
+        QuotaCounter quotaCounter = resolved.getQuotaCounter();
+        if (quotaCounter == null) {
+            quotaCounter = distributed ? new RedisQuotaCounter(redisClient, failOpen) : new LocalQuotaCounter();
+        }
+        if (resolved.getConcurrencyLimiter() != null) {
+            this.redisConcurrencyLimiter = null;
+            this.concurrencyLimiter = resolved.getConcurrencyLimiter();
+        } else if (distributed) {
+            this.redisConcurrencyLimiter = new RedisConcurrencyLimiter(redisClient, initial.getRedis());
+            this.concurrencyLimiter = this.redisConcurrencyLimiter;
+        } else {
+            this.redisConcurrencyLimiter = null;
+            this.concurrencyLimiter = new LocalConcurrencyLimiter();
+        }
+
+        Authentication authentication = resolved.getAuthentication();
+        if (authentication == null) {
+            authentication = new SignatureAuthentication(this.credentialStore, nonceStore, this.settingsHolder);
+        }
+        buildPipeline(authentication, rateLimiter, quotaCounter, this.concurrencyLimiter);
+
+        Invoker invoker = resolved.getInvoker();
+        if (invoker == null) {
+            invoker = new RoutingInvoker(new LocalSpringInvoker(this.gson), new HttpRemoteInvoker(this.gson));
+        }
+        this.mainHandler = new DefaultMainHandler(router, beforeHandlers, afterHandlers, invoker,
+                metricsCollector, this.gson, timeoutExecutor, new RequestBodyParser(settingsHolder, this.gson));
     }
 
-    private void buildPipeline(NonceStore nonceStore, RateLimiter rateLimiter, QuotaCounter quotaCounter,
+    private void buildPipeline(Authentication authentication, RateLimiter rateLimiter, QuotaCounter quotaCounter,
                                ConcurrencyLimiter concurrencyLimiter) {
-        SignatureAuthentication authentication =
-                new SignatureAuthentication(credentialStore, nonceStore, settingsHolder);
         beforeHandlers.add(new DefaultBlackListCheck(settingsHolder));
         beforeHandlers.add(new AuthenticationHandler(authentication, settingsHolder));
         beforeHandlers.add(new AccessLimitHandler(rateLimiter, quotaCounter, settingsHolder));
@@ -136,15 +229,15 @@ public class GatewayEngine implements SmartInitializingSingleton {
 
     public static GatewayEngine create(ApplicationContext applicationContext, Environment environment,
                                        GatewayProperties properties) {
+        return create(applicationContext, environment, properties, GatewayComponents.empty());
+    }
+
+    public static GatewayEngine create(ApplicationContext applicationContext, Environment environment,
+                                       GatewayProperties properties, GatewayComponents components) {
         GatewayProperties props = properties == null ? new GatewayProperties() : properties;
         RuleConfigLoader loader = new RuleConfigLoader(environment, props);
         GatewaySettings initial = loader.load();
-        GatewayEngine engine = new GatewayEngine(applicationContext, environment, props, initial, initial.isDistributed());
-        Gson gson = new GsonBuilder().serializeNulls().create();
-        RoutingInvoker invoker = new RoutingInvoker(new LocalSpringInvoker(gson), new HttpRemoteInvoker(gson));
-        engine.mainHandler = new DefaultMainHandler(engine.router, engine.beforeHandlers, engine.afterHandlers,
-                invoker, engine.metricsCollector, gson, engine.timeoutExecutor);
-        return engine;
+        return new GatewayEngine(applicationContext, environment, props, initial, components);
     }
 
     @Override
@@ -165,7 +258,14 @@ public class GatewayEngine implements SmartInitializingSingleton {
             List<ApiDefinition> definitions = scanner.buildDefinitions(scanned, settings);
             registry.replaceAll(definitions);
             settingsHolder.set(settings);
-            credentialStore.replaceAll(settings.getCredentials());
+            // Default credential assembly only replaces the config baseline;
+            // dynamic overrides/tombstones must survive initialization/refresh.
+            if (dynamicCredentialStore != null) {
+                dynamicCredentialStore.replaceConfig(settings.getCredentials());
+            }
+            if (credentialCache != null) {
+                credentialCache.invalidateAll();
+            }
             scannedMethods = scanned;
             currentVersion = settings.getConfigVersion();
             initialized = true;
@@ -187,7 +287,14 @@ public class GatewayEngine implements SmartInitializingSingleton {
             // replaceAll validates duplicates before swapping the snapshot
             registry.replaceAll(definitions);
             settingsHolder.set(settings);
-            credentialStore.replaceAll(settings.getCredentials());
+            // Never call credentialStore.replaceAll(...) here: refresh only
+            // replaces the config baseline so runtime tombstones/overrides stay.
+            if (dynamicCredentialStore != null) {
+                dynamicCredentialStore.replaceConfig(settings.getCredentials());
+            }
+            if (credentialCache != null) {
+                credentialCache.invalidateAll();
+            }
             scannedMethods = scanned;
             currentVersion = settings.getConfigVersion();
             scheduleConfigRefresh(settings);
@@ -262,6 +369,14 @@ public class GatewayEngine implements SmartInitializingSingleton {
         return settingsHolder;
     }
 
+    public CredentialStore getCredentialStore() {
+        return credentialStore;
+    }
+
+    public CredentialAdminService getCredentialAdminService() {
+        return credentialAdminService;
+    }
+
     public MetricsCollector getMetricsCollector() {
         return metricsCollector;
     }
@@ -283,17 +398,43 @@ public class GatewayEngine implements SmartInitializingSingleton {
     }
 
     public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
         if (configRefreshScheduler != null) {
-            configRefreshScheduler.shutdownNow();
+            try {
+                configRefreshScheduler.shutdownNow();
+            } catch (Throwable t) {
+                LOG.log(Level.WARNING, "Failed to close config refresh scheduler", t);
+            }
+            configRefreshScheduler = null;
         }
         if (redisConcurrencyLimiter != null) {
-            redisConcurrencyLimiter.close();
+            try {
+                redisConcurrencyLimiter.close();
+            } catch (Throwable t) {
+                LOG.log(Level.WARNING, "Failed to close Redis concurrency limiter", t);
+            }
         }
         if (redisClient != null) {
-            redisClient.close();
+            try {
+                redisClient.close();
+            } catch (Throwable t) {
+                LOG.log(Level.WARNING, "Failed to close Redis client", t);
+            }
         }
-        metricsCollector.stop();
-        timeoutExecutor.shutdownNow();
+        if (ownsMetricsCollector) {
+            try {
+                metricsCollector.stop();
+            } catch (Throwable t) {
+                LOG.log(Level.WARNING, "Failed to stop metrics collector", t);
+            }
+        }
+        try {
+            timeoutExecutor.shutdownNow();
+        } catch (Throwable t) {
+            LOG.log(Level.WARNING, "Failed to shut down timeout executor", t);
+        }
     }
 
     private static ThreadFactory daemonFactory(final String prefix) {
